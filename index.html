@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#07051a">
+<title>Ultron</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@800&display=swap">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{color-scheme:dark;--bg:#07051a;--ink:#ece9ff;--dim:#8f89bd;--a:#22e6ff;--b:#ff3dcb}
+*{box-sizing:border-box;margin:0}
+body{background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif;min-height:100dvh;display:flex;flex-direction:column;align-items:center;text-align:center;padding:calc(20px + env(safe-area-inset-top)) 20px calc(20px + env(safe-area-inset-bottom))}
+h1{display:flex;align-items:center;gap:14px;width:min(100%,420px);font:800 2.7rem Orbitron,system-ui,sans-serif;letter-spacing:.28em;filter:drop-shadow(0 0 6px #3fe0ff) drop-shadow(0 0 20px #2b6bff)}
+h1 span{padding-left:.28em;background:linear-gradient(100deg,#3fe0ff 20%,#fff 45%,#3fe0ff 55%,#5b7cff 80%) 0 0/250% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shine 4s linear infinite}
+h1::before,h1::after{content:"";flex:1;height:10px;border-bottom:2px solid #3fe0ff;background:radial-gradient(circle,#ffb347 3px,transparent 4px) right 0 bottom -5px/10px 10px no-repeat;transform:translateY(-5px)}
+h1::after{transform:translateY(-5px) scaleX(-1)}
+@keyframes shine{from{background-position:100% 0}to{background-position:-150% 0}}
+@media(prefers-reduced-motion:reduce){h1 span{animation:none}}
+canvas{width:min(100vw,460px);aspect-ratio:1;cursor:pointer;margin-top:3vh}
+#say{font-size:1.25rem;min-height:3.2em;max-width:32ch}
+#heard{color:var(--dim);min-height:1.5em;margin:8px}
+button{background:none;border:0;color:var(--b);font:inherit}
+#gear{position:fixed;top:calc(12px + env(safe-area-inset-top));right:14px;font-size:1.5rem;color:var(--dim);padding:8px;cursor:pointer}
+dialog{margin:auto;width:min(92vw,380px);padding:20px;border:1px solid var(--a);border-radius:12px;background:#0d0a28;color:var(--ink);text-align:left}
+dialog::backdrop{background:#000a}
+dialog label{display:block;margin-top:12px;font-size:.85rem;color:var(--dim)}
+dialog input{width:100%;margin-top:4px;padding:10px;border:1px solid var(--dim);border-radius:8px;background:#07051a;color:var(--ink);font:inherit}
+dialog .row{display:flex;gap:12px;justify-content:flex-end;margin-top:18px}
+dialog .row button{padding:8px 14px;color:var(--a);border:1px solid var(--a);border-radius:8px;cursor:pointer}
+p.help{margin-top:auto;padding-top:20px;color:var(--dim);font-size:.85rem}
+</style>
+</head>
+<body>
+<h1><span>ULTRON</span></h1>
+<button id="gear" aria-label="Ayarlar">&#9881;</button>
+<canvas id="orb" width="600" height="600" role="button" tabindex="0" aria-label="Ultron ile konuş"></canvas>
+<p id="say"></p>
+<p id="heard"></p>
+<dialog id="set">
+<h2 style="font-size:1.1rem">Ayarlar</h2>
+<label>Gemini API anahtarı<input id="key" type="password" autocomplete="off"></label>
+<label>Model (boş bırakırsan otomatik)<input id="mdl" placeholder="gemini-flash-latest"></label>
+<div class="row"><button id="close">Kapat</button><button id="save">Kaydet</button></div>
+</dialog>
+<script>
+const $=id=>document.getElementById(id),cv=$('orb'),g=cv.getContext('2d');
+let state='idle',energy=0,ac,lock,items=[];
+/* küre: 3B çekirdek, nokta kabuğu, veri halkaları */
+const TAU=Math.PI*2;
+const shell=Array.from({length:700},(_,i)=>{const y=1-2*(i+.5)/700,r=Math.sqrt(1-y*y),a=i*2.39996;return[r*Math.cos(a),y,r*Math.sin(a)]});
+const f=(1+5**.5)/2;
+const V=[[-1,f,0],[1,f,0],[-1,-f,0],[1,-f,0],[0,-1,f],[0,1,f],[0,-1,-f],[0,1,-f],[f,0,-1],[f,0,1],[-f,0,-1],[-f,0,1]].map(v=>v.map(c=>c/Math.hypot(1,f)));
+const E=[];
+V.forEach((a,i)=>V.forEach((b,j)=>{if(j>i&&Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])<1.1)E.push([a,b])}));
+const rot=(p,ax,ay)=>{const[x,y,z]=p,X=x*Math.cos(ay)+z*Math.sin(ay),Z=z*Math.cos(ay)-x*Math.sin(ay);return[X,y*Math.cos(ax)-Z*Math.sin(ax),y*Math.sin(ax)+Z*Math.cos(ax)]};
+const proj=(p,R)=>{const k=3.2/(3.2-p[2]);return[300+p[0]*R*k,300+p[1]*R*k,k,p[2]]};
+let born,born01=0;
+function line(a,b,color,alpha,w){g.globalAlpha=alpha*born01;g.strokeStyle=color;g.lineWidth=w;g.beginPath();g.moveTo(a[0],a[1]);g.lineTo(b[0],b[1]);g.stroke()}
+function draw(t){
+  born??=t;
+  born01=1-(1-Math.min(1,(t-born)/2200))**3;
+  t/=1000;
+  const target={idle:.1,listen:.45,talk:.6,ring:1}[state];
+  energy+=(target-energy)*.08;
+  const main=state==='ring'?'#ffb347':'#3fe0ff';
+  g.clearRect(0,0,600,600);
+  g.globalCompositeOperation='lighter';
+  g.globalAlpha=1;
+  const glow=g.createRadialGradient(300,300,0,300,300,130+energy*60);
+  glow.addColorStop(0,`rgba(120,220,255,${.35+energy*.4})`);glow.addColorStop(1,'rgba(30,90,255,0)');
+  g.fillStyle=glow;g.fillRect(0,0,600,600);
+  /* nokta kabuğu */
+  g.fillStyle=main;
+  shell.forEach((p,i)=>{
+    const wave=1+energy*.16*Math.sin(p[1]*7+t*6)*Math.sin(p[0]*5+t*3);
+    const far=1+(1-born01)*(i*7%13)/4;
+    const q=proj(rot(p.map(c=>c*wave*far),.4,t*.25+(1-born01)*3),185);
+    g.globalAlpha=.15+(q[3]+1.2)*.3;
+    const s=(i%23?1.8:4)*q[2];
+    g.fillRect(q[0],q[1],s,s);
+  });
+  /* kafes çekirdek */
+  for(const[a,b]of E){
+    const A=proj(rot(a,t*.5,-t*.7),85+energy*30),B=proj(rot(b,t*.5,-t*.7),85+energy*30);
+    line(A,B,'#bff4ff',.3+(A[3]+1)*.3,2);
+    g.globalAlpha=.9;g.fillStyle='#fff';g.fillRect(A[0]-3,A[1]-3,6,6);
+  }
+  /* veri halkaları: kesikli dilimler ve dolaşan ışık */
+  [[1.25,.2,.5,'#3fe0ff'],[1.38,-.9,-.35,'#5b7cff'],[1.5,1.25,.22,'#ffb347']].forEach(([R,tilt,speed,c],k)=>{
+    const at=a=>proj(rot(rot([Math.cos(a)*R,0,Math.sin(a)*R],tilt,0),.35,t*.15+k),170);
+    const head=(t*speed*4%TAU+TAU)%TAU;
+    for(let i=0;i<96;i++){
+      if((i*(k+3))%17<4)continue;
+      const a=i/96*TAU+t*speed*.3,A=at(a),B=at(a+.045);
+      const d=((head-a)%TAU+TAU)%TAU,hot=d<.7?1-d/.7:0;
+      line(A,B,c,Math.min(1,.2+(A[3]+1.5)*.15+hot),1.5+hot*5);
+      if(i%8===0)line(A,at(a).map((v,j)=>j<2?300+(v-300)*1.05:v),c,.5,1.5);
+    }
+  });
+  orbits(t);
+  g.globalAlpha=1;
+  requestAnimationFrame(draw);
+}
+requestAnimationFrame(draw);
+
+function orbits(t){
+  g.globalCompositeOperation='source-over';
+  items.filter(x=>x.at).slice(0,4).forEach((x,i)=>{
+    const R=236+i*18,left=Math.max(0,x.at-Date.now()),part=Math.min(1,left/(x.at-(x.from||x.at-left)||1));
+    const c=x.ringing?'#ff3dcb':x.type==='alarm'?'#ffb347':'#3fe0ff';
+    const start=-Math.PI/2,end=start+TAU*(x.ringing?1:part);
+    g.strokeStyle=g.fillStyle=c;
+    g.globalAlpha=.15;g.lineWidth=5;g.beginPath();g.arc(300,300,R,0,TAU);g.stroke();
+    g.globalAlpha=x.ringing?.5+.5*Math.sin(t*10):1;g.beginPath();g.arc(300,300,R,start,end);g.stroke();
+    const px=300+R*Math.cos(end),py=300+R*Math.sin(end);
+    g.beginPath();g.arc(px,py,8,0,TAU);g.fill();
+  });
+}
+
+/* ses ve sohbet */
+const KEY='ultron_key',MDL='ultron_model';
+const store=k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}};
+const put=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
+const SYS='Sen Ultron\'sun, kullanıcının telefonundaki sesli asistan. Türkçe konuş. Cevapların kısa olsun, en fazla 2-3 cümle. Sesli okunacağı için markdown, liste, madde işareti ve emoji kullanma.';
+let hist=[],busy=false;
+function speak(text){
+  $('say').textContent=text;
+  if(!window.speechSynthesis)return;
+  speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(text.replace(/[*_#`]/g,''));
+  u.lang='tr-TR';u.pitch=.75;u.rate=.95;
+  const tr=speechSynthesis.getVoices().filter(v=>v.lang.startsWith('tr'));
+  u.voice=tr.find(v=>/male|erkek|tolga|cem/i.test(v.name)&&!/female/i.test(v.name))||tr[0]||null;
+  u.onstart=()=>state='talk';
+  u.onboundary=()=>energy=.9;
+  u.onend=u.onerror=()=>{if(state==='talk')state='idle'};
+  speechSynthesis.speak(u);
+}
+async function ask(q){
+  const key=store(KEY);
+  if(!key){openSet();return speak('Önce ayarlardan Gemini anahtarını gir.')}
+  busy=true;state='talk';$('say').textContent='Düşünüyorum…';
+  hist.push({role:'user',parts:[{text:q}]});
+  try{
+    const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+(store(MDL)||'gemini-flash-latest')+':generateContent',{
+      method:'POST',
+      headers:{'Content-Type':'application/json','x-goog-api-key':key},
+      body:JSON.stringify({systemInstruction:{parts:[{text:SYS}]},contents:hist.slice(-12),generationConfig:{maxOutputTokens:1024}})
+    });
+    const j=await r.json();
+    if(!r.ok)throw new Error(j.error&&j.error.message||'hata');
+    const t=((j.candidates||[])[0]?.content?.parts||[]).map(p=>p.text||'').join('').trim();
+    if(!t)throw new Error('boş cevap');
+    hist.push({role:'model',parts:[{text:t}]});
+    busy=false;speak(t);
+  }catch(e){
+    hist.pop();busy=false;state='idle';
+    $('say').textContent='Cevap alamadım: '+e.message;
+  }
+}
+/* dinleme */
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+let rec;
+async function tap(){
+  try{lock=await navigator.wakeLock.request('screen')}catch(e){}
+  if(busy)return;
+  if(!SR)return speak('Bu tarayıcı sesli komutu desteklemiyor. Chrome ile dene.');
+  if(state==='listen')return rec.stop();
+  window.speechSynthesis&&speechSynthesis.cancel();
+  rec=new SR();rec.lang='tr-TR';rec.interimResults=true;
+  rec.onresult=e=>{
+    const r=e.results[e.results.length-1];
+    $('heard').textContent=r[0].transcript;energy=.9;
+    if(r.isFinal){state='idle';ask(r[0].transcript)}
+  };
+  rec.onerror=e=>speak(e.error==='not-allowed'?'Mikrofon izni vermen gerekiyor.':'Seni duyamadım, tekrar dokun.');
+  rec.onend=()=>{if(state==='listen')state='idle'};
+  state='listen';$('say').textContent='Dinliyorum…';rec.start();
+}
+cv.onclick=tap;
+cv.onkeydown=e=>{if(e.key==='Enter')tap()};
+/* ayarlar */
+function openSet(){$('key').value=store(KEY);$('mdl').value=store(MDL);$('set').showModal()}
+$('gear').onclick=openSet;
+$('save').onclick=()=>{put(KEY,$('key').value.trim());put(MDL,$('mdl').value.trim());$('set').close()};
+$('close').onclick=()=>$('set').close();
+if(!store(KEY))setTimeout(openSet,600);
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js');
+
+</script>
+</body>
+</html>
