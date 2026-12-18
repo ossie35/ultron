@@ -21,6 +21,11 @@ h1::after{transform:translateY(-5px) scaleX(-1)}
 canvas{width:min(100vw,460px);aspect-ratio:1;cursor:pointer;margin-top:3vh}
 #say{font-size:1.25rem;min-height:3.2em;max-width:32ch}
 #heard{color:var(--dim);min-height:1.5em;margin:8px}
+#list{list-style:none;padding:0;width:min(100%,380px)}
+#list li{--c:#3fe0ff;display:flex;justify-content:space-between;align-items:center;margin-top:10px;padding:12px 14px 12px 18px;font:800 1rem Orbitron,system-ui,sans-serif;letter-spacing:.08em;font-variant-numeric:tabular-nums;text-align:left;background:linear-gradient(90deg,color-mix(in srgb,var(--c) 22%,transparent),transparent 70%);box-shadow:inset 3px 0 var(--c),inset 0 0 0 1px color-mix(in srgb,var(--c) 35%,transparent);clip-path:polygon(0 0,calc(100% - 16px) 0,100% 16px,100% 100%,16px 100%,0 calc(100% - 16px))}
+#list li.alarm{--c:#ffb347}
+#list button{flex:none;margin-left:12px;width:30px;height:30px;border:1px solid var(--c);color:var(--c);transform:rotate(45deg);cursor:pointer}
+#list button span{display:block;transform:rotate(-45deg)}
 button{background:none;border:0;color:var(--b);font:inherit}
 #gear{position:fixed;top:calc(12px + env(safe-area-inset-top));right:14px;font-size:1.5rem;color:var(--dim);padding:8px;cursor:pointer}
 dialog{margin:auto;width:min(92vw,380px);padding:20px;border:1px solid var(--a);border-radius:12px;background:#0d0a28;color:var(--ink);text-align:left}
@@ -38,6 +43,7 @@ p.help{margin-top:auto;padding-top:20px;color:var(--dim);font-size:.85rem}
 <canvas id="orb" width="600" height="600" role="button" tabindex="0" aria-label="Ultron ile konuş"></canvas>
 <p id="say"></p>
 <p id="heard"></p>
+<ul id="list"></ul>
 <dialog id="set">
 <h2 style="font-size:1.1rem">Ayarlar</h2>
 <label>Gemini API anahtarı<input id="key" type="password" autocomplete="off"></label>
@@ -123,7 +129,7 @@ function orbits(t){
 const KEY='ultron_key',MDL='ultron_model';
 const store=k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}};
 const put=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
-const SYS='Sen Ultron\'sun, kullanıcının telefonundaki sesli asistan. Türkçe konuş. Cevapların kısa olsun, en fazla 2-3 cümle. Sesli okunacağı için markdown, liste, madde işareti ve emoji kullanma.';
+const SYS='Sen Ultron\'sun, kullanıcının telefonundaki sesli asistan. Türkçe konuş. Cevapların kısa olsun, en fazla 2-3 cümle. Sesli okunacağı için markdown, liste, madde işareti ve emoji kullanma. Alarm, sayaç ve zamanlayıcıyı uygulama kendisi kurar; sen kurduğunu veya uyaracağını söyleme. Telefonda başka işlem yapamazsın, yapabiliyormuş gibi davranma.';
 let hist=[],busy=false,spk=0;
 function speak(text,follow){
   $('say').textContent=text;
@@ -139,6 +145,7 @@ function speak(text,follow){
   speechSynthesis.speak(u);
 }
 async function ask(q){
+  if(local(q))return;
   const key=store(KEY);
   if(!key){openSet();return speak('Önce ayarlardan Gemini anahtarını gir.')}
   busy=true;state='talk';$('say').textContent='Düşünüyorum…';
@@ -164,10 +171,12 @@ async function ask(q){
 const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 let rec;
 async function tap(){
+  ac=ac||new AudioContext();ac.resume();
   try{lock=await navigator.wakeLock.request('screen')}catch(e){}
   listen(false);
 }
 function listen(auto){
+  if(items.some(x=>x.ringing)){items=items.filter(x=>!x.ringing);save();render();state='idle';return speak('Tamam, kapattım.')}
   if(busy)return;
   if(auto&&state!=='idle')return;
   if(!SR)return speak('Bu tarayıcı sesli komutu desteklemiyor. Chrome ile dene.');
@@ -185,6 +194,84 @@ function listen(auto){
 }
 cv.onclick=tap;
 cv.onkeydown=e=>{if(e.key==='Enter')tap()};
+/* sayaç ve alarm (uygulama kendisi yönetir) */
+try{items=JSON.parse(localStorage.ultron||'[]')}catch(e){}
+const save=()=>{try{localStorage.ultron=JSON.stringify(items)}catch(e){}};
+const clock=d=>d.toLocaleTimeString('tr-TR',{hour:'2-digit',minute:'2-digit'});
+const ones={bir:1,iki:2,üç:3,dört:4,beş:5,altı:6,yedi:7,sekiz:8,dokuz:9};
+const tens={on:10,yirmi:20,otuz:30,kırk:40,elli:50};
+function digits(s){
+  const w=s.split(/\s+/),out=[];
+  for(let i=0;i<w.length;i++){
+    if(w[i] in tens){let n=tens[w[i]];if(w[i+1] in ones)n+=ones[w[++i]];out.push(n)}
+    else out.push(w[i] in ones?ones[w[i]]:w[i]);
+  }
+  return out.join(' ');
+}
+function add(x){x.from=Date.now();items.push(x);save();render()}
+function duration(s){
+  s=s.replace(/(\d+) buçuk/g,(_,n)=>+n+.5).replace(/yarım/g,'0.5').replace(/çeyrek saat/g,'15 dakika');
+  let sec=0;
+  for(const m of s.matchAll(/(\d+(?:\.\d+)?)\s*(saat|dakika|dk|saniye)/g))
+    sec+=m[1]*(m[2]==='saat'?3600:m[2]==='saniye'?1:60);
+  return sec;
+}
+function alarmTime(s){
+  const m=s.match(/(\d{1,2})[:. ](\d{2})/)||s.match(/(\d{1,2})/);
+  if(!m)return null;
+  let h=+m[1],min=+(m[2]||0);
+  if(s.includes('buçuk'))min=30;
+  if(s.includes('çeyrek geçe'))min=15;
+  if(s.includes('çeyrek kala')){h=(h+23)%24;min=45}
+  if(/akşam|gece|öğleden sonra/.test(s)&&h<12&&!(s.includes('gece')&&h<6))h+=12;
+  if(h>23||min>59)return null;
+  const d=new Date();d.setHours(h,min,0,0);
+  if(d<=new Date())d.setDate(d.getDate()+1);
+  return d;
+}
+function local(raw){
+  const s=digits(raw.toLocaleLowerCase('tr').replace(/\bultron\b/g,'').trim());
+  if(/iptal/.test(s)&&/sayaç|sayac|alarm|zamanlayıcı|geri sayım|hepsi/.test(s)){
+    items=items.filter(x=>!x.at);save();render();speak('Sayaç ve alarmları iptal ettim.');return true;
+  }
+  if(/sayaç|sayac|geri sayım|zamanlayıcı/.test(s)){
+    const sec=duration(s);
+    if(!sec){speak('Kaç dakikalık olsun? Süresiyle birlikte söyle.');return true}
+    add({type:'timer',at:Date.now()+sec*1000});speak('Sayaç başladı.');return true;
+  }
+  if(/alarm|uyandır/.test(s)){
+    const d=alarmTime(s);
+    if(!d){speak('Saat kaça kurayım? Saatiyle birlikte söyle.');return true}
+    add({type:'alarm',at:d.getTime()});
+    speak('Alarm '+(d.getDate()===new Date().getDate()?'bugün':'yarın')+' saat '+clock(d)+' için kuruldu.');return true;
+  }
+  return false;
+}
+function beep(){
+  const o=ac.createOscillator(),v=ac.createGain();
+  o.frequency.value=880;v.gain.setValueAtTime(.3,ac.currentTime);
+  v.gain.exponentialRampToValueAtTime(.001,ac.currentTime+.5);
+  o.connect(v).connect(ac.destination);o.start();o.stop(ac.currentTime+.5);
+}
+function render(){
+  $('list').replaceChildren(...items.map(x=>{
+    const li=document.createElement('li'),t=document.createElement('span'),b=document.createElement('button');
+    li.className=x.type;
+    if(x.ringing)t.textContent='Süre doldu';
+    else if(x.type==='alarm')t.textContent='Alarm '+clock(new Date(x.at));
+    else{const s=Math.max(0,Math.ceil((x.at-Date.now())/1000));t.textContent='Sayaç '+[s/3600,s/60%60,s%60].map(n=>String(Math.floor(n)).padStart(2,'0')).join(':')}
+    b.innerHTML='<span>✕</span>';b.setAttribute('aria-label','Sil');
+    b.onclick=()=>{items=items.filter(y=>y!==x);save();render();if(!items.some(y=>y.ringing))state='idle'};
+    li.append(t,b);return li;
+  }));
+  if(items.some(x=>x.ringing))$('say').textContent='Süre doldu, küreye dokun';
+}
+setInterval(()=>{
+  for(const x of items)if(x.at&&Date.now()>=x.at)x.ringing=true;
+  if(items.some(x=>x.ringing)){state='ring';ac&&beep();navigator.vibrate&&navigator.vibrate(400)}
+  render();
+},1000);
+render();
 /* ayarlar */
 function openSet(){$('key').value=store(KEY);$('mdl').value=store(MDL);$('set').showModal()}
 $('gear').onclick=openSet;
