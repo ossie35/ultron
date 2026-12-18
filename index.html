@@ -124,18 +124,18 @@ const KEY='ultron_key',MDL='ultron_model';
 const store=k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}};
 const put=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 const SYS='Sen Ultron\'sun, kullanıcının telefonundaki sesli asistan. Türkçe konuş. Cevapların kısa olsun, en fazla 2-3 cümle. Sesli okunacağı için markdown, liste, madde işareti ve emoji kullanma.';
-let hist=[],busy=false;
-function speak(text){
+let hist=[],busy=false,spk=0;
+function speak(text,follow){
   $('say').textContent=text;
   if(!window.speechSynthesis)return;
-  speechSynthesis.cancel();
+  const id=++spk;speechSynthesis.cancel();
   const u=new SpeechSynthesisUtterance(text.replace(/[*_#`]/g,''));
   u.lang='tr-TR';u.pitch=.75;u.rate=.95;
   const tr=speechSynthesis.getVoices().filter(v=>v.lang.startsWith('tr'));
   u.voice=tr.find(v=>/male|erkek|tolga|cem/i.test(v.name)&&!/female/i.test(v.name))||tr[0]||null;
   u.onstart=()=>state='talk';
   u.onboundary=()=>energy=.9;
-  u.onend=u.onerror=()=>{if(state==='talk')state='idle'};
+  u.onend=u.onerror=()=>{if(id!==spk)return;if(state==='talk'){state='idle';if(follow)setTimeout(()=>listen(true),300)}};
   speechSynthesis.speak(u);
 }
 async function ask(q){
@@ -154,7 +154,7 @@ async function ask(q){
     const t=((j.candidates||[])[0]?.content?.parts||[]).map(p=>p.text||'').join('').trim();
     if(!t)throw new Error('boş cevap');
     hist.push({role:'model',parts:[{text:t}]});
-    busy=false;speak(t);
+    busy=false;speak(t,true);
   }catch(e){
     hist.pop();busy=false;state='idle';
     $('say').textContent='Cevap alamadım: '+e.message;
@@ -165,17 +165,21 @@ const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
 let rec;
 async function tap(){
   try{lock=await navigator.wakeLock.request('screen')}catch(e){}
+  listen(false);
+}
+function listen(auto){
   if(busy)return;
+  if(auto&&state!=='idle')return;
   if(!SR)return speak('Bu tarayıcı sesli komutu desteklemiyor. Chrome ile dene.');
   if(state==='listen')return rec.stop();
-  window.speechSynthesis&&speechSynthesis.cancel();
+  spk++;window.speechSynthesis&&speechSynthesis.cancel();
   rec=new SR();rec.lang='tr-TR';rec.interimResults=true;
   rec.onresult=e=>{
     const r=e.results[e.results.length-1];
     $('heard').textContent=r[0].transcript;energy=.9;
     if(r.isFinal){state='idle';ask(r[0].transcript)}
   };
-  rec.onerror=e=>speak(e.error==='not-allowed'?'Mikrofon izni vermen gerekiyor.':'Seni duyamadım, tekrar dokun.');
+  rec.onerror=e=>auto&&(e.error==='no-speech'||e.error==='aborted')?($('say').textContent=''):speak(e.error==='not-allowed'?'Mikrofon izni vermen gerekiyor.':'Seni duyamadım, tekrar dokun.');
   rec.onend=()=>{if(state==='listen')state='idle'};
   state='listen';$('say').textContent='Dinliyorum…';rec.start();
 }
