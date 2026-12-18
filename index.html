@@ -132,7 +132,7 @@ function orbits(t){
 const KEY='ultron_key',MDL='ultron_model';
 const store=k=>{try{return localStorage.getItem(k)||''}catch(e){return ''}};
 const put=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
-const SYS='Sen Ultron\'sun, kullanıcının telefonundaki sesli asistan. Türkçe konuş. Cevapların kısa olsun, en fazla 2-3 cümle. Sesli okunacağı için markdown, liste, madde işareti ve emoji kullanma. Alarm, sayaç ve zamanlayıcıyı uygulama kendisi kurar; sen kurduğunu veya uyaracağını söyleme. Telefonda başka işlem yapamazsın, yapabiliyormuş gibi davranma.';
+const SYS='Sen Ultron\'sun, kullanıcının telefonundaki sesli asistan. Türkçe konuş. Cevapların kısa olsun, en fazla 2-3 cümle. Sesli okunacağı için markdown, liste, madde işareti ve emoji kullanma. Alarm, sayaç ve zamanlayıcıyı uygulama kendisi kurar; sen kurduğunu veya uyaracağını söyleme. Uygulama açma komutlarını da uygulama kendisi yapar. Telefonda başka işlem yapamazsın, yapabiliyormuş gibi davranma.';
 let hist=[],busy=false,spk=0;
 function speak(text,follow){
   $('say').textContent=text;
@@ -197,6 +197,15 @@ function listen(auto){
 }
 cv.onclick=tap;
 cv.onkeydown=e=>{if(e.key==='Enter')tap()};
+/* açılabilen uygulamalar: k = söylenecek isim, u = açılacak adres */
+const intent=(host,pkg,web)=>'intent://'+host+'#Intent;scheme=https;package='+pkg+';S.browser_fallback_url='+encodeURIComponent(web)+';end';
+const APPS=[
+  {k:/youtube|yutup|youtup/,u:intent('www.youtube.com/','com.google.android.youtube','https://www.youtube.com')},
+  {k:/instagram|insta/,u:intent('www.instagram.com/','com.instagram.android','https://www.instagram.com')},
+  {k:/whatsapp|vatsap|votsap/,u:'intent://send/#Intent;scheme=whatsapp;package=com.whatsapp;S.browser_fallback_url='+encodeURIComponent('https://wa.me/')+';end'},
+  {k:/threads|thread/,u:intent('www.threads.net/','com.instagram.barcelona','https://www.threads.net')},
+  {k:/(^|\s)x(\s|$)|twitter|iks/,u:intent('x.com/','com.twitter.android','https://x.com')},
+];
 /* sayaç ve alarm (uygulama kendisi yönetir) */
 try{items=JSON.parse(localStorage.ultron||'[]')}catch(e){}
 const save=()=>{try{localStorage.ultron=JSON.stringify(items)}catch(e){}};
@@ -247,6 +256,9 @@ function local(raw){
     if(!d){speak('Saat kaça kurayım? Saatiyle birlikte söyle.');return true}
     add({type:'alarm',at:d.getTime()});
     speak('Alarm '+(d.getDate()===new Date().getDate()?'bugün':'yarın')+' saat '+clock(d)+' için kuruldu.');return true;
+  }
+  if(s.split(/\s+/).includes('aç')){
+    for(const a of APPS)if(a.k.test(s)){speak('Açıyorum.');setTimeout(()=>location.href=a.u,900);return true}
   }
   return false;
 }
